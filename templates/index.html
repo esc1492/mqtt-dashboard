@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ESP32-S3 MQTT 대시보드</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <div class="viz-root">
+    <header class="topbar">
+      <div class="titles">
+        <h1>ESP32-S3 MQTT 대시보드</h1>
+        <p class="subtitle" id="subtitle">브로커 정보 불러오는 중…</p>
+      </div>
+      <div class="actions">
+        <span class="pill" id="live-pill" data-state="pending">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="live-text">연결 중…</span>
+        </span>
+        <button type="button" id="pause-btn" class="btn" aria-pressed="false">일시정지</button>
+        <button type="button" id="clear-btn" class="btn">기록 지우기</button>
+        <button type="button" id="theme-btn" class="btn icon" title="테마 전환" aria-label="테마 전환">◐</button>
+      </div>
+    </header>
+
+    <section class="kpis" aria-label="요약">
+      <article class="tile">
+        <p class="tile-label">수신 메시지</p>
+        <p class="tile-value" id="kpi-total">0</p>
+        <p class="tile-sub">서버 시작 이후</p>
+      </article>
+      <article class="tile">
+        <p class="tile-label">활성 토픽</p>
+        <p class="tile-value" id="kpi-topics">0</p>
+        <p class="tile-sub" id="kpi-topics-sub">아직 없음</p>
+      </article>
+      <article class="tile">
+        <p class="tile-label">MQTT 브로커</p>
+        <p class="tile-value tile-status" id="kpi-broker" data-state="pending">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="kpi-broker-text">확인 중…</span>
+        </p>
+        <p class="tile-sub" id="kpi-broker-sub">—</p>
+      </article>
+      <article class="tile">
+        <p class="tile-label">마지막 수신</p>
+        <p class="tile-value" id="kpi-last">—</p>
+        <p class="tile-sub" id="kpi-last-sub">아직 없음</p>
+      </article>
+    </section>
+
+    <section aria-labelledby="latest-heading">
+      <div class="section-head">
+        <h2 id="latest-heading">디바이스별 최신 값</h2>
+        <p class="section-sub">숫자 토픽(온도/습도 등)은 디바이스별로 묶여 표시됩니다</p>
+      </div>
+      <div class="topic-grid" id="topic-grid">
+        <p class="empty" id="topic-empty">아직 수신된 메시지가 없습니다. ESP32-S3가 발행 중인지, 구독 토픽(<code>.env</code>의 <code>MQTT_TOPIC</code>)이 맞는지 확인하세요.</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="events-heading">
+      <div class="section-head">
+        <h2 id="events-heading">메시지 기록</h2>
+        <p class="section-sub">최신순 · 최대 300건</p>
+      </div>
+      <div class="table-wrap">
+        <table class="events">
+          <thead>
+            <tr>
+              <th scope="col">시간</th>
+              <th scope="col">토픽</th>
+              <th scope="col">페이로드</th>
+            </tr>
+          </thead>
+          <tbody id="events-body">
+            <tr class="empty-row"><td colspan="3">수신 대기 중…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer class="foot" id="foot-info">—</footer>
+  </div>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
