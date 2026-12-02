@@ -162,17 +162,31 @@ def _on_disconnect(client, userdata, *args):
 def _on_message(client, userdata, msg):
     if _is_ignored(msg.topic):
         return
-    if msg.retain:
-        # 구독 시 브로커가 재전송하는 retained 메시지는 "지금 측정값"이 아니므로
-        # 새 기록으로 저장하지 않는다(차트에 재시작 시각으로 가짜 점이 찍히는 것 방지).
-        # 최신값은 시작 시 DB에서 복원한다.
-        return
 
     payload_text = msg.payload.decode("utf-8", errors="replace")
     try:
         parsed = json.loads(payload_text)
     except (ValueError, TypeError):
         parsed = None
+
+    if msg.retain:
+        # 구독 시 브로커가 재전송하는 retained 메시지는 새 "측정 기록"이 아니므로
+        # DB/차트/기록 표에는 저장하지 않는다. 다만 릴레이 상태처럼 현재 상태를
+        # 알려주는 값이므로 최신값 카드/토픽 목록에는 반영한다.
+        epoch = time.time()
+        record = {
+            "id": None,
+            "topic": msg.topic,
+            "payload": payload_text,
+            "json": parsed,
+            "ts_epoch": epoch,
+            "ts_iso": _now_iso(epoch),
+            "state_only": True,
+        }
+        with _lock:
+            _latest[msg.topic] = record
+        _broadcast(record)
+        return
 
     record = _make_record(msg.topic, payload_text, parsed)
     with _lock:
@@ -249,6 +263,15 @@ def events():
     with _lock:
         _subscribers.add(q)
         snapshot = list(_recent[:60])
+        snapshot_ids = {
+            rec["id"] for rec in snapshot if rec.get("id") is not None
+        }
+        # 최근 기록에 없는 토픽별 최신값(예: retained 릴레이 상태)도 상태 전용으로 보낸다.
+        extra_latest = [
+            {**rec, "state_only": True}
+            for rec in _latest.values()
+            if rec.get("id") is None or rec["id"] not in snapshot_ids
+        ]
 
     def stream():
         try:
@@ -256,6 +279,8 @@ def events():
             yield ": connected\n\n"
             # 스냅샷은 오래된 것부터 보내야 클라이언트가 위에서부터 최신순으로 쌓임
             for rec in reversed(snapshot):
+                yield "data: " + json.dumps(rec, ensure_ascii=False) + "\n\n"
+            for rec in extra_latest:
                 yield "data: " + json.dumps(rec, ensure_ascii=False) + "\n\n"
             while True:
                 try:

@@ -54,7 +54,7 @@ Restarting the service is required after any change to `app.py`, `db.py`, or `.e
 
 - On import: `db.init_db(DB_PATH)` → optional retention purge → `_load_initial_state()` (loads the newest `MAX_MESSAGES` rows into `_recent` and the latest record per topic into `_latest`) → `_start_mqtt()`.
 - `_start_mqtt()` starts a daemon thread with a paho client running `loop_forever(retry_first_connection=True)` (auto-reconnect).
-- `_on_message` drops two kinds of messages: topics matching `MQTT_IGNORE`, and retained replays (`msg.retain`). Retained messages are only sent when the backend subscribes, so their receipt time is not a measurement time; storing them would put fake points at each restart. Latest values still appear via the DB-restored cache.
+- `_on_message` drops topics matching `MQTT_IGNORE`. Retained replays (`msg.retain`) are not stored as measurements (their receipt time is not a measurement time, and storing them creates fake chart points at each restart), but they do update `_latest` and are broadcast/SSE-snapshotted with `state_only: true`, so state topics such as relays still show their current value on the cards (never in the history table).
 - Normal messages build a record `{id, topic, payload, json, ts_epoch, ts_iso}`. `id` is the SQLite rowid returned by `db.insert_message()`, used by the client to deduplicate SSE replay and to merge live data with persisted history.
 - Shared state is guarded by `_lock`:
   - `_latest`: topic -> latest record (drives device cards)
@@ -73,7 +73,7 @@ Restarting the service is required after any change to `app.py`, `db.py`, or `.e
 
 ### Frontend (`static/app.js`, `static/style.css`, `templates/index.html`)
 
-- `EventSource("/events")` receives records; `state.latest` (Map) holds the newest record per topic and `state.seen` deduplicates replayed records across reconnects. On load, `loadHistory()` fetches `/api/history?limit=300` and merges it into the table by record id.
+- `EventSource("/events")` receives records; `state.latest` (Map) holds the newest record per topic and `state.seen` deduplicates replayed records across reconnects. On load, `loadHistory()` fetches `/api/history?limit=300` and merges it into the table by record id; `loadLatest()` seeds `state.latest` from `/api/messages` so state topics outside the recent-history window (e.g. relays) still render as cards. Records marked `state_only` update the cards but never the history table.
 - Records whose topic is `<device>/<metric>` with a numeric payload are grouped into one device card; `METRIC_INFO` maps known metric names to Korean labels and units (`°C`, `%`, `hPa`, ...). Non-numeric payloads and JSON objects fall back to per-topic generic cards; the history table is always per-topic.
 - The trend chart sits between the device cards and the history table. For each of `temperature`/`humidity` it discovers topics from `/api/status.topics` (basename match), fetches `/api/series` per topic, and draws an SVG line plus a min/max band. Temperature and humidity use **separate charts with a shared time axis** (they have different units; never put them on one or dual y-axes). Range chips are 1h/6h/24h; charts refresh every 15s and show a crosshair tooltip on hover.
 
@@ -95,7 +95,7 @@ Restarting the service is required after any change to `app.py`, `db.py`, or `.e
 
 - **Do not set hop-by-hop headers** (`Connection`, `Transfer-Encoding`, etc.) on Flask responses. WSGI forbids it; waitress raises `AssertionError: Connection is a "hop-by-hop" header`, which broke `/events` in production. The Flask dev server tolerates it, so this only shows up under waitress.
 - SSE through nginx requires buffering disabled; `X-Accel-Buffering: no` is set on the response and `proxy_buffering off` in nginx.
-- Retained MQTT messages are intentionally not stored (see `_on_message`). Do not "fix" this by storing them; it makes the trend charts show stale values as new measurements.
+- Retained MQTT messages are intentionally not stored as measurements (see `_on_message`); they only refresh the latest-value cards as `state_only` records. Do not store them as normal measurements or the trend charts will show stale values at each restart.
 - Messages are persisted in SQLite; `_recent`/`_latest` are an in-memory cache restored from the DB at startup. Deleting `data/mqtt.db` resets both the DB and, after a restart, the UI history.
 - WAL mode means a live backup must include `-wal`/`-shm`, or use `sqlite3 data/mqtt.db ".backup data/backup.db"`.
 - The mosquitto broker currently allows anonymous connections on port 1883 (`/etc/mosquitto/conf.d/remote.conf`); ESP32 firmware must use the Pi's LAN IP, port 1883.

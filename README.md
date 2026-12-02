@@ -112,7 +112,7 @@ sqlite3 data/mqtt.db "SELECT datetime(ts,'unixepoch','localtime'), topic, payloa
 
 - `/api/series`가 `topic`, `since`, `until`, `points`를 받아 시간 버킷별 `avg/min/max`를 반환하고, 프론트가 이를 SVG 라인 + min/max 밴드로 그립니다.
 - 온도와 습도는 단위가 달라 **각각 별도 차트**로 표시하고 시간축만 공유합니다(이중 y축 사용 안 함).
-- MQTT **retained** 메시지는 재시작 시 브로커가 재전송하는 과거 값이므로 새 기록으로 저장하지 않습니다(차트에 재시작 시각의 가짜 점 방지). 최신값 카드는 DB에서 복원됩니다.
+- MQTT **retained** 메시지는 새 측정 기록(DB/차트/기록 표)으로 저장하지 않습니다(차트에 재시작 시각의 가짜 점 방지). 다만 릴레이 상태처럼 현재 상태를 나타내므로 **최신값 카드에는 반영**합니다.
 
 ## 3. systemd 서비스 등록
 

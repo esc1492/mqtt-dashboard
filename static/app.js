@@ -395,7 +395,19 @@ function renderAll() {
 /* -------------------------------- SSE 수신 -------------------------------- */
 
 function applyRecord(rec) {
-  if (!rec || rec.id === undefined || rec.id === null) return;
+  if (!rec) return;
+
+  // retained 상태값(예: 릴레이): 최신값 카드만 갱신하고 기록 표에는 넣지 않는다.
+  if (rec.state_only) {
+    const current = state.latest.get(rec.topic);
+    if (!current || rec.ts_epoch >= current.ts_epoch) {
+      state.latest.set(rec.topic, rec);
+    }
+    if (!state.paused) scheduleRender();
+    return;
+  }
+
+  if (rec.id === undefined || rec.id === null) return;
 
   const isNew = !state.seen.has(rec.id);
   state.seen.add(rec.id);
@@ -841,6 +853,30 @@ document.querySelectorAll(".chip[data-range]").forEach((chip) => {
   });
 });
 
+async function loadLatest() {
+  try {
+    const res = await fetch("/api/messages", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const latest = data.latest || {};
+    let changed = false;
+    for (const rec of Object.values(latest)) {
+      if (!rec || !rec.topic) continue;
+      const current = state.latest.get(rec.topic);
+      if (!current || rec.ts_epoch >= current.ts_epoch) {
+        state.latest.set(rec.topic, rec);
+        changed = true;
+      }
+    }
+    if (changed && !state.paused) {
+      renderCards();
+      renderKpis();
+    }
+  } catch {
+    // 백엔드가 잠시 응답하지 않아도 SSE가 재연결을 시도한다.
+  }
+}
+
 function connectEvents() {
   const es = new EventSource("/events");
 
@@ -944,6 +980,7 @@ els.themeBtn.addEventListener("click", () => {
 
 connectEvents();
 loadHistory();
+loadLatest();
 pollStatus();
 setInterval(pollStatus, STATUS_POLL_MS);
 setInterval(() => {
