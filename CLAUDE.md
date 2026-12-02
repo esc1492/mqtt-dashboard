@@ -65,7 +65,7 @@ Restarting the service is required after any change to `app.py`, `db.py`, or `.e
 
 ### Export (`exporter.py`)
 
-- When `MQTT_EXPORT_URL` and `MQTT_EXPORT_TOKEN` are set, `_start_exporter()` starts a daemon thread that batches received messages every `MQTT_EXPORT_INTERVAL` seconds (default 15) and POSTs them to the Vercel ingest endpoint with `Authorization: Bearer <token>`.
+- When `MQTT_EXPORT_URL` and `MQTT_EXPORT_TOKEN` are set, `_start_exporter()` starts a daemon thread that batches received messages every `MQTT_EXPORT_INTERVAL` seconds (default 15) and POSTs them to the Vercel ingest endpoint with the `X-Ingest-Token: <token>` header.
 - Payload contract: `{schema_version, source, sent_at, messages[]}`; each message has `device`, `topic`, `metric`, `kind` (`measurement`/`state`), `value`, `unit`, `payload`, `recorded_at`, `recorded_at_ms`.
 - State messages (relays, etc.) are sent only when their payload changes. Measurements are always queued.
 - Pending messages are kept in memory (max 5000) and retried on later flushes. `GET /api/status` exposes `export.enabled/interval/pending`.

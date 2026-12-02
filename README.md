@@ -121,7 +121,7 @@ sqlite3 data/mqtt.db "SELECT datetime(ts,'unixepoch','localtime'), topic, payloa
 Pi가 수신 기록을 15초마다 배치로 묶어 JSON을 POST합니다. `.env`에 URL과 토큰을 넣어야 활성화됩니다.
 
 ```ini
-MQTT_EXPORT_URL=https://homepage-dwkim.vercel.app/api/mqtt/ingest
+MQTT_EXPORT_URL=https://homepage-dwkim.vercel.app/api/mqtt-ingest
 MQTT_EXPORT_TOKEN=<shared-secret>
 MQTT_EXPORT_INTERVAL=15
 # MQTT_EXPORT_SOURCE=raspberrypi5
@@ -151,7 +151,7 @@ MQTT_EXPORT_INTERVAL=15
 ```
 
 - `kind: "state"`(릴레이 등)는 payload가 바뀔 때만 전송됩니다.
-- 엔드포인트는 `Authorization: Bearer <MQTT_EXPORT_TOKEN>`을 검증해야 합니다.
+- 엔드포인트는 `X-Ingest-Token: <MQTT_EXPORT_TOKEN>` 헤더를 검증해야 합니다.
 - 전송 실패 시 메모리 큐에 보관(최대 5000건)하고 다음 주기에 재시도합니다.
 - `/api/status`의 `export` 항목에서 활성화 여부와 대기 건수를 확인할 수 있습니다.
 

@@ -77,6 +77,7 @@ class Exporter:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._error_logged = False
+        self._sent_any = False
 
     def pending_count(self) -> int:
         with self._lock:
@@ -114,7 +115,7 @@ class Exporter:
             method="POST",
             headers={
                 "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.token}",
+                "X-Ingest-Token": self.token,
                 "User-Agent": "mqtt-dashboard-exporter/1",
             },
         )
@@ -139,6 +140,10 @@ class Exporter:
             self._pending = [
                 message for message in self._pending if id(message) not in sent_ids
             ]
+
+        if not self._sent_any:
+            print(f"[export] first batch sent: {len(batch)} messages", flush=True)
+            self._sent_any = True
 
         if self._error_logged:
             print("[export] POST recovered", flush=True)
