@@ -21,7 +21,9 @@ from datetime import datetime
 from fnmatch import fnmatch
 
 from flask import Flask, Response, jsonify, render_template, request
-import paho.mqtt.client as mqttlib
+# Pylance가 시스템 파이썬으로 해석할 때 나오는 false positive.
+# 런타임은 .venv를 사용하며 paho-mqtt가 정상 설치되어 있다.
+import paho.mqtt.client as mqttlib  # pyright: ignore[reportMissingModuleSource]
 
 import db
 
