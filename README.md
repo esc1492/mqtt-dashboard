@@ -17,6 +17,7 @@ ESP32-S3 ──publish──▶ mosquitto (RPi :1883)
 - JSON 페이로드는 **필드별 카드**로, 원본은 **메시지 기록 표**로 표시합니다.
 - 브로커 연결 상태, 수신 건수, 활성 토픽, 마지막 수신 시각을 보여줍니다.
 - 모든 메시지는 SQLite(`data/mqtt.db`)에 저장되어 재시작 후에도 최근 기록과 최신값이 유지됩니다.
+- 온도/습도는 저장 기록을 시간 버킷으로 집계한 **추이 차트**(1시간/6시간/24시간, 15초 갱신, 마우스 오버 툴팁)로 표시됩니다.
 
 ## 파일 구조
 
@@ -88,6 +89,7 @@ python3 -m venv .venv
 | `GET /api/status` | 브로커 연결/설정/토픽 목록 |
 | `GET /api/messages` | 최신 값과 최근 메시지 JSON |
 | `GET /api/history` | 저장된 메시지 조회 (`topic`, `since`, `until`, `limit`, `offset`) |
+| `GET /api/series` | 차트용 시계열 집계 (`topic`, `since`, `until`, `points`; avg/min/max) |
 | `GET /healthz` | 헬스체크 |
 
 ### 저장된 데이터 조회
@@ -105,6 +107,12 @@ curl 'http://127.0.0.1:5000/api/history?since=2026-12-02T00:00:00&until=2026-12-
 # SQLite 직접 조회
 sqlite3 data/mqtt.db "SELECT datetime(ts,'unixepoch','localtime'), topic, payload FROM messages ORDER BY id DESC LIMIT 20;"
 ```
+
+### 온도/습도 추이 차트
+
+- `/api/series`가 `topic`, `since`, `until`, `points`를 받아 시간 버킷별 `avg/min/max`를 반환하고, 프론트가 이를 SVG 라인 + min/max 밴드로 그립니다.
+- 온도와 습도는 단위가 달라 **각각 별도 차트**로 표시하고 시간축만 공유합니다(이중 y축 사용 안 함).
+- MQTT **retained** 메시지는 재시작 시 브로커가 재전송하는 과거 값이므로 새 기록으로 저장하지 않습니다(차트에 재시작 시각의 가짜 점 방지). 최신값 카드는 DB에서 복원됩니다.
 
 ## 3. systemd 서비스 등록
 

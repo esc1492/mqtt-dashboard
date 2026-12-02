@@ -34,6 +34,7 @@ curl -N -m 3 http://127.0.0.1:8080/events | head -6
 # Query persisted history (since/until accept epoch seconds or ISO 8601)
 curl 'http://127.0.0.1:5000/api/history?limit=50'
 curl 'http://127.0.0.1:5000/api/history?topic=esp32-s3/temperature&limit=20'
+curl 'http://127.0.0.1:5000/api/series?topic=esp32-s3/temperature&points=60'
 sqlite3 data/mqtt.db "SELECT datetime(ts,'unixepoch','localtime'), topic, payload FROM messages ORDER BY id DESC LIMIT 20;"
 
 # nginx

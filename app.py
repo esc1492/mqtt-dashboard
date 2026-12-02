@@ -162,6 +162,11 @@ def _on_disconnect(client, userdata, *args):
 def _on_message(client, userdata, msg):
     if _is_ignored(msg.topic):
         return
+    if msg.retain:
+        # 구독 시 브로커가 재전송하는 retained 메시지는 "지금 측정값"이 아니므로
+        # 새 기록으로 저장하지 않는다(차트에 재시작 시각으로 가짜 점이 찍히는 것 방지).
+        # 최신값은 시작 시 DB에서 복원한다.
+        return
 
     payload_text = msg.payload.decode("utf-8", errors="replace")
     try:
@@ -344,6 +349,36 @@ def api_history():
             "limit": limit,
             "offset": offset,
             "messages": messages,
+        }
+    )
+
+
+@app.get("/api/series")
+def api_series():
+    topic = request.args.get("topic")
+    if not topic:
+        return jsonify({"error": "topic is required"}), 400
+
+    until = _parse_ts(request.args.get("until"))
+    if until is None:
+        until = time.time()
+    since = _parse_ts(request.args.get("since"))
+    if since is None or since >= until:
+        since = until - 3600
+
+    try:
+        points = int(request.args.get("points", "120"))
+    except ValueError:
+        points = 120
+    points = max(2, min(points, 500))
+
+    data = db.series(topic, since, until, points)
+    return jsonify(
+        {
+            "topic": topic,
+            "since": since,
+            "until": until,
+            "points": data,
         }
     )
 

@@ -60,6 +60,38 @@
       </div>
     </section>
 
+    <section aria-labelledby="trends-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="trends-heading">온도/습도 추이</h2>
+          <p class="section-sub">저장된 기록 기반 · 최근 <span id="range-label">1시간</span> · 15초마다 갱신</p>
+        </div>
+        <div class="range-controls" role="group" aria-label="차트 시간 범위">
+          <button type="button" class="chip" data-range="3600" aria-pressed="true">1시간</button>
+          <button type="button" class="chip" data-range="21600" aria-pressed="false">6시간</button>
+          <button type="button" class="chip" data-range="86400" aria-pressed="false">24시간</button>
+        </div>
+      </div>
+      <div class="chart-stack">
+        <figure class="chart-card">
+          <figcaption class="chart-head">
+            <span class="chart-title">온도</span>
+            <span class="chart-unit">°C</span>
+            <span class="chart-latest" id="chart-latest-temperature">—</span>
+          </figcaption>
+          <div class="chart-body" data-chart="temperature"></div>
+        </figure>
+        <figure class="chart-card">
+          <figcaption class="chart-head">
+            <span class="chart-title">습도</span>
+            <span class="chart-unit">%</span>
+            <span class="chart-latest" id="chart-latest-humidity">—</span>
+          </figcaption>
+          <div class="chart-body" data-chart="humidity"></div>
+        </figure>
+      </div>
+    </section>
+
     <section aria-labelledby="events-heading">
       <div class="section-head">
         <h2 id="events-heading">메시지 기록</h2>

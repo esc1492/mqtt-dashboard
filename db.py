@@ -127,6 +127,43 @@ def query_history(
     return [_row_to_record(r) for r in rows]
 
 
+def series(topic: str, since: float, until: float, points: int = 120) -> list[dict]:
+    """차트용 시계열 집계: 시간 범위를 points 개 버킷으로 나눠 avg/min/max 반환."""
+    points = max(2, min(int(points), 500))
+    span = max(until - since, 1e-6)
+    bucket = span / points
+    pattern = _topic_pattern(topic)
+
+    sql = """
+        SELECT CAST((ts - ?) / ? AS INTEGER) AS b,
+               AVG(value) AS avg_value,
+               MIN(value) AS min_value,
+               MAX(value) AS max_value,
+               COUNT(*)   AS n
+        FROM messages
+        WHERE topic LIKE ? ESCAPE '\\'
+          AND ts >= ? AND ts <= ?
+          AND value IS NOT NULL
+        GROUP BY b
+        ORDER BY b
+    """
+    params = (since, bucket, pattern, since, until)
+
+    with closing(_connect()) as conn:
+        rows = conn.execute(sql, params).fetchall()
+
+    return [
+        {
+            "t": since + int(row["b"]) * bucket,
+            "avg": row["avg_value"],
+            "min": row["min_value"],
+            "max": row["max_value"],
+            "n": row["n"],
+        }
+        for row in rows
+    ]
+
+
 def count() -> int:
     with closing(_connect()) as conn:
         return int(conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0])

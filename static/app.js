@@ -36,6 +36,8 @@ const state = {
   lastEpoch: null,
   total: 0,
   brokerConnected: null,
+  topics: [],
+  topicKey: "",
   paused: false,
   dirty: false,
 };
@@ -463,6 +465,382 @@ function seedHistory(records) {
   }
 }
 
+/* -------------------------------- 추이 차트 -------------------------------
+ * /api/series가 시간 버킷으로 집계한 avg/min/max를 받아 SVG 라인 + 밴드로 그린다.
+ * 온도/습도는 단위가 달라 한 축에 겹치지 않고, 공유 시간축을 쓰는 별도 차트로 표시.
+ */
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const CHART_W = 760;
+const CHART_H = 220;
+const CHART_M = { top: 14, right: 16, bottom: 28, left: 46 };
+const CHART_POINTS = 120;
+const CHART_REFRESH_MS = 15000;
+const CHART_RANGES = [
+  { seconds: 3600, label: "1시간" },
+  { seconds: 21600, label: "6시간" },
+  { seconds: 86400, label: "24시간" },
+];
+const CHART_METRICS = [
+  { key: "temperature", title: "온도", unit: "°C" },
+  { key: "humidity", title: "습도", unit: "%" },
+];
+
+const chartState = {
+  rangeSeconds: CHART_RANGES[0].seconds,
+  series: { temperature: [], humidity: [] },
+  latest: { temperature: null, humidity: null },
+  loading: false,
+};
+
+function svgEl(tag, attrs = {}) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    el.setAttribute(key, String(value));
+  }
+  return el;
+}
+
+function fmtClock(epoch) {
+  return new Date(epoch * 1000).toLocaleTimeString("ko-KR", {
+    hour12: false,
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function fmtAxis(value) {
+  if (Math.abs(value) >= 100) return value.toFixed(0);
+  return value.toFixed(1).replace(/\.0$/, "");
+}
+
+function metricTopics(metric) {
+  const topics = state.topics.length ? state.topics : [...state.latest.keys()];
+  return topics.filter((topic) => topic.endsWith(`/${metric}`));
+}
+
+async function refreshCharts() {
+  if (chartState.loading) return;
+  chartState.loading = true;
+
+  try {
+    const until = Date.now() / 1000;
+    const since = until - chartState.rangeSeconds;
+
+    await Promise.all(
+      CHART_METRICS.map(async (metric) => {
+        const topics = metricTopics(metric.key);
+        const results = await Promise.all(
+          topics.map(async (topic) => {
+            try {
+              const params = new URLSearchParams({
+                topic,
+                since: String(since),
+                until: String(until),
+                points: String(CHART_POINTS),
+              });
+              const res = await fetch(`/api/series?${params}`, {
+                cache: "no-store",
+              });
+              if (!res.ok) return null;
+              const data = await res.json();
+              return {
+                topic,
+                device: topic.slice(0, topic.length - metric.key.length - 1),
+                points: Array.isArray(data.points) ? data.points : [],
+              };
+            } catch {
+              return null;
+            }
+          })
+        );
+
+        const series = results.filter(Boolean);
+        chartState.series[metric.key] = series;
+
+        let newest = null;
+        for (const s of series) {
+          const last = s.points[s.points.length - 1];
+          if (last && Number.isFinite(last.avg)) {
+            if (!newest || last.t > newest.t) newest = last;
+          }
+        }
+        chartState.latest[metric.key] = newest ? newest.avg : null;
+
+        renderChart(metric, series, since, until);
+      })
+    );
+  } finally {
+    chartState.loading = false;
+  }
+}
+
+function renderChart(metric, series, since, until) {
+  const box = document.querySelector(`[data-chart="${metric.key}"]`);
+  if (!box) return;
+
+  const latestEl = document.getElementById(`chart-latest-${metric.key}`);
+  const latestValue = chartState.latest[metric.key];
+  if (latestEl) {
+    latestEl.textContent =
+      latestValue === null || latestValue === undefined
+        ? "—"
+        : `${fmtMetric(latestValue)} ${metric.unit}`;
+  }
+
+  box.replaceChildren();
+
+  const hasData = series.some((s) =>
+    s.points.some((p) => Number.isFinite(p.avg))
+  );
+  if (!hasData) {
+    const empty = document.createElement("p");
+    empty.className = "chart-empty";
+    empty.textContent = "선택한 범위에 저장된 데이터가 없습니다.";
+    box.appendChild(empty);
+    return;
+  }
+
+  if (series.length > 1) {
+    const legend = document.createElement("div");
+    legend.className = "chart-legend";
+    series.forEach((s, index) => {
+      const item = document.createElement("span");
+      item.className = "legend-item";
+      const swatch = document.createElement("span");
+      swatch.className = "legend-swatch";
+      swatch.style.background = `var(--series-${index + 1})`;
+      const name = document.createElement("span");
+      name.textContent = s.device || s.topic;
+      item.append(swatch, name);
+      legend.appendChild(item);
+    });
+    box.appendChild(legend);
+  }
+
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const s of series) {
+    for (const p of s.points) {
+      for (const v of [p.min, p.avg, p.max]) {
+        if (Number.isFinite(v)) {
+          lo = Math.min(lo, v);
+          hi = Math.max(hi, v);
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+    lo = 0;
+    hi = 1;
+  }
+  if (hi - lo < 1e-6) {
+    const pad = Math.max(1, Math.abs(hi) * 0.05);
+    lo -= pad;
+    hi += pad;
+  } else {
+    const pad = (hi - lo) * 0.12;
+    lo -= pad;
+    hi += pad;
+  }
+
+  const W = CHART_W;
+  const H = CHART_H;
+  const { top, right, bottom, left } = CHART_M;
+  const plotW = W - left - right;
+  const plotH = H - top - bottom;
+  const span = Math.max(until - since, 1e-6);
+  const x = (t) => left + ((t - since) / span) * plotW;
+  const y = (v) => top + (1 - (v - lo) / (hi - lo)) * plotH;
+
+  const svg = svgEl("svg", {
+    viewBox: `0 0 ${W} ${H}`,
+    class: "chart-svg",
+    role: "img",
+    "aria-label": `${metric.title} 추이 차트`,
+  });
+
+  const yTicks = 4;
+  for (let i = 0; i <= yTicks; i += 1) {
+    const value = lo + ((hi - lo) * i) / yTicks;
+    const yy = y(value);
+    svg.appendChild(
+      svgEl("line", {
+        x1: left,
+        x2: W - right,
+        y1: yy,
+        y2: yy,
+        class: "chart-grid",
+      })
+    );
+    const label = svgEl("text", {
+      x: left - 8,
+      y: yy + 3,
+      class: "chart-axis",
+      "text-anchor": "end",
+    });
+    label.textContent = fmtAxis(value);
+    svg.appendChild(label);
+  }
+
+  const xTicks = 4;
+  for (let i = 0; i <= xTicks; i += 1) {
+    const t = since + (span * i) / xTicks;
+    const label = svgEl("text", {
+      x: x(t),
+      y: H - 8,
+      class: "chart-axis",
+      "text-anchor": i === 0 ? "start" : i === xTicks ? "end" : "middle",
+    });
+    label.textContent = fmtClock(t);
+    svg.appendChild(label);
+  }
+
+  series.forEach((s, index) => {
+    const color = `var(--series-${index + 1})`;
+    const valid = s.points.filter(
+      (p) =>
+        Number.isFinite(p.avg) &&
+        Number.isFinite(p.min) &&
+        Number.isFinite(p.max)
+    );
+    if (valid.length === 0) return;
+
+    // min/max 밴드
+    let band = `M${x(valid[0].t).toFixed(2)},${y(valid[0].max).toFixed(2)}`;
+    for (const p of valid) {
+      band += `L${x(p.t).toFixed(2)},${y(p.max).toFixed(2)}`;
+    }
+    for (let i = valid.length - 1; i >= 0; i -= 1) {
+      band += `L${x(valid[i].t).toFixed(2)},${y(valid[i].min).toFixed(2)}`;
+    }
+    band += "Z";
+    const bandEl = svgEl("path", { d: band, class: "chart-band" });
+    bandEl.style.fill = color;
+    svg.appendChild(bandEl);
+
+    // 평균 라인
+    let line = `M${x(valid[0].t).toFixed(2)},${y(valid[0].avg).toFixed(2)}`;
+    for (let i = 1; i < valid.length; i += 1) {
+      line += `L${x(valid[i].t).toFixed(2)},${y(valid[i].avg).toFixed(2)}`;
+    }
+    const lineEl = svgEl("path", { d: line, class: "chart-line" });
+    lineEl.style.stroke = color;
+    svg.appendChild(lineEl);
+
+    const last = valid[valid.length - 1];
+    const dot = svgEl("circle", {
+      cx: x(last.t),
+      cy: y(last.avg),
+      r: 3,
+      class: "chart-dot",
+    });
+    dot.style.fill = color;
+    svg.appendChild(dot);
+  });
+
+  const cross = svgEl("line", {
+    y1: top,
+    y2: top + plotH,
+    class: "chart-cross",
+    visibility: "hidden",
+  });
+  svg.appendChild(cross);
+
+  const overlay = svgEl("rect", {
+    x: left,
+    y: top,
+    width: plotW,
+    height: plotH,
+    class: "chart-overlay",
+    fill: "transparent",
+  });
+  svg.appendChild(overlay);
+
+  const tip = document.createElement("div");
+  tip.className = "chart-tip";
+  tip.hidden = true;
+
+  const pickNearest = (points, t) => {
+    let best = null;
+    let bestDiff = Infinity;
+    for (const p of points) {
+      if (!Number.isFinite(p.avg)) continue;
+      const diff = Math.abs(p.t - t);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = p;
+      }
+    }
+    return best;
+  };
+
+  overlay.addEventListener("pointermove", (event) => {
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width) return;
+    const px = ((event.clientX - rect.left) / rect.width) * W;
+    if (px < left || px > left + plotW) return;
+
+    const t = since + ((px - left) / plotW) * span;
+    cross.setAttribute("visibility", "visible");
+    cross.setAttribute("x1", String(px));
+    cross.setAttribute("x2", String(px));
+
+    tip.replaceChildren();
+    const time = document.createElement("div");
+    time.className = "tip-time";
+    time.textContent = fmtTime(t);
+    tip.appendChild(time);
+
+    let rows = 0;
+    series.forEach((s, index) => {
+      const p = pickNearest(s.points, t);
+      if (!p) return;
+      const row = document.createElement("div");
+      row.className = "tip-row";
+      const swatch = document.createElement("span");
+      swatch.className = "tip-swatch";
+      swatch.style.background = `var(--series-${index + 1})`;
+      const text = document.createElement("span");
+      text.textContent = `${s.device || s.topic} ${fmtMetric(p.avg)} ${metric.unit}`;
+      row.append(swatch, text);
+      tip.appendChild(row);
+      rows += 1;
+    });
+
+    if (rows === 0) {
+      tip.hidden = true;
+      return;
+    }
+
+    tip.hidden = false;
+    tip.style.left = `${Math.min(88, Math.max(2, (px / W) * 100))}%`;
+  });
+
+  overlay.addEventListener("pointerleave", () => {
+    cross.setAttribute("visibility", "hidden");
+    tip.hidden = true;
+  });
+
+  box.appendChild(svg);
+  box.appendChild(tip);
+}
+
+document.querySelectorAll(".chip[data-range]").forEach((chip) => {
+  chip.addEventListener("click", () => {
+    chartState.rangeSeconds = Number(chip.dataset.range);
+    document.querySelectorAll(".chip[data-range]").forEach((other) => {
+      other.setAttribute("aria-pressed", String(other === chip));
+    });
+    const range = CHART_RANGES.find(
+      (item) => item.seconds === chartState.rangeSeconds
+    );
+    const label = document.getElementById("range-label");
+    if (label && range) label.textContent = range.label;
+    refreshCharts();
+  });
+});
+
 function connectEvents() {
   const es = new EventSource("/events");
 
@@ -502,6 +880,12 @@ async function pollStatus() {
     }
 
     const topics = s.topics || [];
+    const topicKey = topics.join("|");
+    if (topicKey !== state.topicKey) {
+      state.topicKey = topicKey;
+      state.topics = topics;
+      refreshCharts();
+    }
     els.topicsSub.textContent =
       topics.length === 0
         ? "아직 없음"
@@ -562,4 +946,8 @@ connectEvents();
 loadHistory();
 pollStatus();
 setInterval(pollStatus, STATUS_POLL_MS);
+setInterval(() => {
+  if (!document.hidden) refreshCharts();
+}, CHART_REFRESH_MS);
 renderKpis();
+refreshCharts();
