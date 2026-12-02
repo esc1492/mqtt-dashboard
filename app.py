@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import socket
 import threading
 import time
 from datetime import datetime
@@ -26,6 +27,7 @@ from flask import Flask, Response, jsonify, render_template, request
 import paho.mqtt.client as mqttlib  # pyright: ignore[reportMissingModuleSource]
 
 import db
+from exporter import Exporter
 
 # ---------------------------------------------------------------------------
 # 설정 (.env 파일을 읽되, 이미 있는 환경변수를 우선함)
@@ -76,6 +78,15 @@ DB_PATH = (
 )
 DB_RETENTION_DAYS = int(os.getenv("DB_RETENTION_DAYS", "0"))
 
+# Vercel/Supabase 홈페이지로 보낼 배치 (비어 있으면 비활성화)
+EXPORT_URL = os.getenv("MQTT_EXPORT_URL", "").strip()
+EXPORT_TOKEN = os.getenv("MQTT_EXPORT_TOKEN", "").strip()
+try:
+    EXPORT_INTERVAL = float(os.getenv("MQTT_EXPORT_INTERVAL", "15"))
+except ValueError:
+    EXPORT_INTERVAL = 15.0
+EXPORT_SOURCE = os.getenv("MQTT_EXPORT_SOURCE", "").strip() or socket.gethostname()
+
 # ---------------------------------------------------------------------------
 # 상태 저장소
 # ---------------------------------------------------------------------------
@@ -91,6 +102,8 @@ _state = {
     "messages_total": 0,
     "started_at": time.time(),
 }
+
+_exporter: Exporter | None = None
 
 
 def _now_iso(epoch: float) -> str:
@@ -187,6 +200,8 @@ def _on_message(client, userdata, msg):
         }
         with _lock:
             _latest[msg.topic] = record
+        if _exporter:
+            _exporter.enqueue(record)
         _broadcast(record)
         return
 
@@ -196,6 +211,8 @@ def _on_message(client, userdata, msg):
         _recent.insert(0, record)
         del _recent[MAX_MESSAGES:]
         _state["messages_total"] += 1
+    if _exporter:
+        _exporter.enqueue(record)
     _broadcast(record)
 
 
@@ -232,6 +249,22 @@ def _start_mqtt() -> None:
                 time.sleep(5)
 
     threading.Thread(target=worker, daemon=True, name="mqtt-worker").start()
+
+
+def _start_exporter() -> None:
+    global _exporter
+    if not EXPORT_URL or not EXPORT_TOKEN:
+        print(
+            "[export] disabled (MQTT_EXPORT_URL/MQTT_EXPORT_TOKEN not set)",
+            flush=True,
+        )
+        return
+    _exporter = Exporter(EXPORT_URL, EXPORT_TOKEN, EXPORT_SOURCE, EXPORT_INTERVAL)
+    _exporter.start()
+    print(
+        f"[export] enabled -> {EXPORT_URL} every {EXPORT_INTERVAL:g}s",
+        flush=True,
+    )
 
 
 def _load_initial_state() -> None:
@@ -321,6 +354,12 @@ def api_status():
                 "client_id": MQTT_CLIENT_ID,
                 "db_path": DB_PATH,
                 "messages_total": _state["messages_total"],
+                "export": {
+                    "enabled": _exporter is not None,
+                    "url": EXPORT_URL or None,
+                    "interval": EXPORT_INTERVAL,
+                    "pending": _exporter.pending_count() if _exporter else 0,
+                },
                 "uptime_seconds": int(time.time() - _state["started_at"]),
                 "topics": sorted(_latest.keys()),
                 "subscribers": len(_subscribers),
@@ -419,6 +458,7 @@ db.init_db(DB_PATH)
 if DB_RETENTION_DAYS > 0:
     db.purge_older_than(DB_RETENTION_DAYS)
 _load_initial_state()
+_start_exporter()
 _start_mqtt()
 
 

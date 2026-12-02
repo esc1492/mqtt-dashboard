@@ -18,6 +18,7 @@ ESP32-S3 ──publish──▶ mosquitto (RPi :1883)
 - 브로커 연결 상태, 수신 건수, 활성 토픽, 마지막 수신 시각을 보여줍니다.
 - 모든 메시지는 SQLite(`data/mqtt.db`)에 저장되어 재시작 후에도 최근 기록과 최신값이 유지됩니다.
 - 온도/습도는 저장 기록을 시간 버킷으로 집계한 **추이 차트**(1시간/6시간/24시간, 15초 갱신, 마우스 오버 툴팁)로 표시됩니다.
+- 설정하면 수신 데이터를 **Vercel 홈페이지(→Supabase)로 JSON 배치 전송**할 수 있습니다.
 
 ## 파일 구조
 
@@ -25,6 +26,7 @@ ESP32-S3 ──publish──▶ mosquitto (RPi :1883)
 ~/Projects/mqtt/
 ├── app.py                      # Flask + paho-mqtt + SSE 백엔드
 ├── db.py                       # SQLite 저장/조회
+├── exporter.py                 # Vercel 홈페이지로 JSON 배치 전송
 ├── simulate.py                 # ESP32-S3 없이 테스트하는 발행 스크립트
 ├── requirements.txt
 ├── .env                        # MQTT/대시보드 설정 (git 제외)
@@ -113,6 +115,45 @@ sqlite3 data/mqtt.db "SELECT datetime(ts,'unixepoch','localtime'), topic, payloa
 - `/api/series`가 `topic`, `since`, `until`, `points`를 받아 시간 버킷별 `avg/min/max`를 반환하고, 프론트가 이를 SVG 라인 + min/max 밴드로 그립니다.
 - 온도와 습도는 단위가 달라 **각각 별도 차트**로 표시하고 시간축만 공유합니다(이중 y축 사용 안 함).
 - MQTT **retained** 메시지는 새 측정 기록(DB/차트/기록 표)으로 저장하지 않습니다(차트에 재시작 시각의 가짜 점 방지). 다만 릴레이 상태처럼 현재 상태를 나타내므로 **최신값 카드에는 반영**합니다.
+
+### 홈페이지(Vercel/Supabase)로 전송
+
+Pi가 수신 기록을 15초마다 배치로 묶어 JSON을 POST합니다. `.env`에 URL과 토큰을 넣어야 활성화됩니다.
+
+```ini
+MQTT_EXPORT_URL=https://homepage-dwkim.vercel.app/api/mqtt/ingest
+MQTT_EXPORT_TOKEN=<shared-secret>
+MQTT_EXPORT_INTERVAL=15
+# MQTT_EXPORT_SOURCE=raspberrypi5
+```
+
+전송 형식:
+
+```json
+{
+  "schema_version": 1,
+  "source": "raspberrypi5",
+  "sent_at": "2026-12-02T21:19:20+09:00",
+  "messages": [
+    {
+      "device": "esp32-s3",
+      "topic": "esp32-s3/temperature",
+      "metric": "temperature",
+      "kind": "measurement",
+      "value": 25.4,
+      "unit": "°C",
+      "payload": "25.4",
+      "recorded_at": "2026-12-02T21:19:12+09:00",
+      "recorded_at_ms": 1796213952000
+    }
+  ]
+}
+```
+
+- `kind: "state"`(릴레이 등)는 payload가 바뀔 때만 전송됩니다.
+- 엔드포인트는 `Authorization: Bearer <MQTT_EXPORT_TOKEN>`을 검증해야 합니다.
+- 전송 실패 시 메모리 큐에 보관(최대 5000건)하고 다음 주기에 재시도합니다.
+- `/api/status`의 `export` 항목에서 활성화 여부와 대기 건수를 확인할 수 있습니다.
 
 ## 3. systemd 서비스 등록
 

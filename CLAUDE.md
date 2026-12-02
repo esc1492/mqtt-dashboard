@@ -63,6 +63,13 @@ Restarting the service is required after any change to `app.py`, `db.py`, or `.e
 - `GET /events` is the SSE endpoint: sends up to 60 recent records (oldest first) on connect, then live messages from the queue, with a 15s keep-alive comment. JSON endpoints: `GET /api/status`, `/api/messages`, `/api/history`, `/api/series`, `/healthz`.
 - The Flask app serves the page and static assets directly; nginx is only a reverse proxy.
 
+### Export (`exporter.py`)
+
+- When `MQTT_EXPORT_URL` and `MQTT_EXPORT_TOKEN` are set, `_start_exporter()` starts a daemon thread that batches received messages every `MQTT_EXPORT_INTERVAL` seconds (default 15) and POSTs them to the Vercel ingest endpoint with `Authorization: Bearer <token>`.
+- Payload contract: `{schema_version, source, sent_at, messages[]}`; each message has `device`, `topic`, `metric`, `kind` (`measurement`/`state`), `value`, `unit`, `payload`, `recorded_at`, `recorded_at_ms`.
+- State messages (relays, etc.) are sent only when their payload changes. Measurements are always queued.
+- Pending messages are kept in memory (max 5000) and retried on later flushes. `GET /api/status` exposes `export.enabled/interval/pending`.
+
 ### Persistence (`db.py`)
 
 - One table `messages(id, topic, payload, value, ts)` with indexes on `(topic, ts)` and `ts`; `value` is populated only for numeric payloads.
@@ -85,6 +92,7 @@ Restarting the service is required after any change to `app.py`, `db.py`, or `.e
 - `MQTT_IGNORE`: comma-separated `fnmatch` globs; matching messages are dropped in the backend and never appear in the UI or history (default excludes relay 2: `*/relay2,*/relay/2`). This filters at the backend, not at the broker.
 - `MQTT_USERNAME` / `MQTT_PASSWORD`: only needed if mosquitto auth is enabled.
 - `DB_PATH` (default `data/mqtt.db`, relative to the project directory) and `DB_RETENTION_DAYS` (`0` = unlimited). `data/` and `*.db*` files are gitignored.
+- `MQTT_EXPORT_URL` / `MQTT_EXPORT_TOKEN` enable the Vercel exporter; `MQTT_EXPORT_INTERVAL` (default 15s) and `MQTT_EXPORT_SOURCE` (default hostname) tune it. With no URL/token the exporter is disabled.
 
 ## Deployment
 
@@ -98,6 +106,7 @@ Restarting the service is required after any change to `app.py`, `db.py`, or `.e
 - Retained MQTT messages are intentionally not stored as measurements (see `_on_message`); they only refresh the latest-value cards as `state_only` records. Do not store them as normal measurements or the trend charts will show stale values at each restart.
 - Messages are persisted in SQLite; `_recent`/`_latest` are an in-memory cache restored from the DB at startup. Deleting `data/mqtt.db` resets both the DB and, after a restart, the UI history.
 - WAL mode means a live backup must include `-wal`/`-shm`, or use `sqlite3 data/mqtt.db ".backup data/backup.db"`.
+- The Vercel exporter is disabled unless both `MQTT_EXPORT_URL` and `MQTT_EXPORT_TOKEN` are set. Keep the token in `.env` (gitignored) and the Vercel environment; never send MQTT credentials in the payload.
 - The mosquitto broker currently allows anonymous connections on port 1883 (`/etc/mosquitto/conf.d/remote.conf`); ESP32 firmware must use the Pi's LAN IP, port 1883.
 - A fixed MQTT client id shared by two connections causes `Client ... already connected, closing old connection` in the mosquitto log; prefer unique client ids per device.
 - Chart data is sparse when the ESP32 is offline; the 1h chart can legitimately be empty. The chart shows "선택한 범위에 저장된 데이터가 없습니다." in that case.
