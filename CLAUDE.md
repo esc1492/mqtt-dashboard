@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-ESP32-S3 telemetry dashboard running on a Raspberry Pi. The ESP32 publishes MQTT messages (currently one numeric value per topic, e.g. `esp32-s3/temperature`, `esp32-s3/humidity`) to a local mosquitto broker; a Flask process subscribes and pushes messages to browsers via Server-Sent Events (SSE); nginx reverse-proxies the dashboard.
+ESP32-S3 telemetry dashboard running on a Raspberry Pi. The ESP32 publishes MQTT messages (currently one numeric value per topic, e.g. `esp32-s3/temperature`, `esp32-s3/humidity`) to a local mosquitto broker; a Flask process subscribes, persists messages to SQLite, and pushes them to browsers via Server-Sent Events (SSE); nginx reverse-proxies the dashboard. On startup the backend restores recent history and latest values from the DB.
 
-Stack: Python 3.11, Flask, paho-mqtt, waitress; vanilla JS/HTML/CSS frontend (no build step, no CDN dependencies).
+Stack: Python 3.11, Flask, paho-mqtt, waitress, built-in `sqlite3`; vanilla JS/HTML/CSS frontend (no build step, no CDN dependencies).
 
 ## Commands
 
@@ -31,6 +31,11 @@ journalctl -u mqtt-dashboard -n 80 --no-pager
 curl -N -m 3 http://127.0.0.1:5000/events | head -6
 curl -N -m 3 http://127.0.0.1:8080/events | head -6
 
+# Query persisted history (since/until accept epoch seconds or ISO 8601)
+curl 'http://127.0.0.1:5000/api/history?limit=50'
+curl 'http://127.0.0.1:5000/api/history?topic=esp32-s3/temperature&limit=20'
+sqlite3 data/mqtt.db "SELECT datetime(ts,'unixepoch','localtime'), topic, payload FROM messages ORDER BY id DESC LIMIT 20;"
+
 # nginx
 sudo nginx -t && sudo systemctl reload nginx
 
@@ -40,20 +45,28 @@ mosquitto_sub -h 127.0.0.1 -t 'esp32-s3/#' -v
 
 There is no test suite, linter, or formatter configured in this repository.
 
-Restarting the service is required after any change to `app.py` or `.env` (systemd passes `.env` via `EnvironmentFile`, and `app.py` also loads it). Changes to `templates/`, `static/`, `nginx/`, or `systemd/` do not require a service restart (static files are read from disk; a hard refresh may be needed in the browser).
+Restarting the service is required after any change to `app.py`, `db.py`, or `.env` (systemd passes `.env` via `EnvironmentFile`, and `app.py` also loads it). Changes to `templates/`, `static/`, `nginx/`, or `systemd/` do not require a service restart (static files are read from disk; a hard refresh may be needed in the browser).
 
 ## Architecture
 
 Single-process Flask app (`app.py`):
 
-- On import, `_start_mqtt()` starts a daemon thread with a paho client running `loop_forever(retry_first_connection=True)` (auto-reconnect).
-- `on_message` builds a record `{id, topic, payload, json, ts_epoch, ts_iso}`, where `id` is an incrementing sequence number used by the client to deduplicate SSE replay.
+- On import: `db.init_db(DB_PATH)` → optional retention purge → `_load_initial_state()` (loads the newest `MAX_MESSAGES` rows into `_recent` and the latest record per topic into `_latest`) → `_start_mqtt()`.
+- `_start_mqtt()` starts a daemon thread with a paho client running `loop_forever(retry_first_connection=True)` (auto-reconnect).
+- `on_message` builds a record `{id, topic, payload, json, ts_epoch, ts_iso}`. `id` is the SQLite rowid returned by `db.insert_message()`, used by the client to deduplicate SSE replay and to merge with persisted history.
 - Shared state is guarded by `_lock`:
   - `_latest`: topic -> latest record (drives device cards)
   - `_recent`: newest-first list capped at `MAX_MESSAGES` (drives the history table)
   - `_subscribers`: set of `queue.Queue` objects, one per connected browser
-- `GET /events` is the SSE endpoint: sends up to 60 recent records (oldest first) on connect, then live messages from the queue, with a 15s keep-alive comment. `GET /api/status`, `GET /api/messages`, `GET /healthz` are JSON endpoints.
+- `GET /events` is the SSE endpoint: sends up to 60 recent records (oldest first) on connect, then live messages from the queue, with a 15s keep-alive comment. `GET /api/status`, `GET /api/messages`, `GET /api/history`, `GET /healthz` are JSON endpoints.
 - The Flask app serves the page and static assets directly; nginx is only a reverse proxy.
+
+Persistence (`db.py`):
+
+- One table `messages(id, topic, payload, value, ts)` with indexes on `(topic, ts)` and `ts`; `value` is populated only for numeric payloads.
+- Connections are short-lived per operation (open → execute → close) with `journal_mode=WAL` and `busy_timeout=5000`, so the MQTT callback thread and Flask request threads need no shared connection.
+- `GET /api/history` supports `topic` (MQTT-style `#`/`+` translated to SQL `LIKE`), `since`/`until` (epoch seconds or ISO 8601), `limit` (max 1000), and `offset`.
+- `DB_RETENTION_DAYS > 0` deletes older rows once at startup; `0` keeps everything.
 
 Frontend (`static/app.js`):
 
@@ -65,6 +78,7 @@ Configuration (`.env`, gitignored; `.env.example` is committed):
 - `MQTT_TOPIC`: comma-separated topic filters (e.g. `esp32-s3/#,sim/#`). Default `esp32-s3/#` excludes the simulator's `sim/...` topics.
 - `MQTT_IGNORE`: comma-separated `fnmatch` globs; matching messages are dropped in the backend and never appear in the UI or history (default excludes relay 2: `*/relay2,*/relay/2`).
 - `MQTT_USERNAME` / `MQTT_PASSWORD`: only needed if mosquitto auth is enabled.
+- `DB_PATH` (default `data/mqtt.db`, relative to the project directory) and `DB_RETENTION_DAYS` (`0` = unlimited). `data/` and `*.db*` files are gitignored.
 
 Deployment:
 
@@ -75,6 +89,7 @@ Deployment:
 
 - **Do not set hop-by-hop headers** (`Connection`, `Transfer-Encoding`, etc.) on Flask responses. WSGI forbids it; waitress raises `AssertionError: Connection is a "hop-by-hop" header`, which broke `/events` in production. The Flask dev server tolerates it, so this only shows up under waitress.
 - SSE through nginx requires buffering disabled; `X-Accel-Buffering: no` is set on the response and `proxy_buffering off` in nginx.
-- Recent messages are in-memory only and are cleared when the backend restarts.
+- Messages are persisted in SQLite; `_recent`/`_latest` are an in-memory cache restored from the DB at startup. Deleting `data/mqtt.db` resets both the DB and, after a restart, the UI history.
+- WAL mode means a live backup must include `-wal`/`-shm`, or use `sqlite3 data/mqtt.db ".backup data/backup.db"`.
 - The mosquitto broker currently allows anonymous connections on port 1883 (`/etc/mosquitto/conf.d/remote.conf`); ESP32 firmware must use the Pi's LAN IP, port 1883.
 - A fixed MQTT client id shared by two connections causes `Client ... already connected, closing old connection` in the mosquitto log; prefer unique client ids per device.

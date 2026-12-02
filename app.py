@@ -20,8 +20,10 @@ import time
 from datetime import datetime
 from fnmatch import fnmatch
 
-from flask import Flask, Response, jsonify, render_template
+from flask import Flask, Response, jsonify, render_template, request
 import paho.mqtt.client as mqttlib
+
+import db
 
 # ---------------------------------------------------------------------------
 # 설정 (.env 파일을 읽되, 이미 있는 환경변수를 우선함)
@@ -63,6 +65,15 @@ MQTT_PASSWORD = os.getenv("MQTT_PASSWORD") or None
 MQTT_CLIENT_ID = os.getenv("MQTT_CLIENT_ID", "pi-mqtt-dashboard")
 MAX_MESSAGES = int(os.getenv("MAX_MESSAGES", "300"))
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+_db_path_env = os.getenv("DB_PATH", "data/mqtt.db")
+DB_PATH = (
+    _db_path_env
+    if os.path.isabs(_db_path_env)
+    else os.path.join(BASE_DIR, _db_path_env)
+)
+DB_RETENTION_DAYS = int(os.getenv("DB_RETENTION_DAYS", "0"))
+
 # ---------------------------------------------------------------------------
 # 상태 저장소
 # ---------------------------------------------------------------------------
@@ -76,7 +87,6 @@ _state = {
     "connected": False,
     "last_error": None,
     "messages_total": 0,
-    "seq": 0,
     "started_at": time.time(),
 }
 
@@ -87,11 +97,14 @@ def _now_iso(epoch: float) -> str:
 
 def _make_record(topic: str, payload_text: str, parsed) -> dict:
     epoch = time.time()
-    with _lock:
-        _state["seq"] += 1
-        seq = _state["seq"]
+    try:
+        row_id = db.insert_message(topic, payload_text, parsed, epoch)
+    except Exception as exc:  # DB 장애가 있어도 라이브 표시는 유지
+        print(f"[db] insert failed: {exc}", flush=True)
+        row_id = int(epoch * 1000)
+
     return {
-        "id": seq,
+        "id": row_id,
         "topic": topic,
         "payload": payload_text,
         "json": parsed,
@@ -200,6 +213,19 @@ def _start_mqtt() -> None:
     threading.Thread(target=worker, daemon=True, name="mqtt-worker").start()
 
 
+def _load_initial_state() -> None:
+    """재시작 후에도 최근 기록/최신값이 보이도록 DB에서 복원."""
+    recent = db.recent_messages(MAX_MESSAGES)
+    total = db.count()
+    with _lock:
+        _recent.clear()
+        _recent.extend(recent)
+        _latest.clear()
+        for rec in recent:  # newest first
+            _latest.setdefault(rec["topic"], rec)
+        _state["messages_total"] = total
+
+
 # ---------------------------------------------------------------------------
 # Flask 앱
 # ---------------------------------------------------------------------------
@@ -261,6 +287,7 @@ def api_status():
                 "topic": ", ".join(MQTT_TOPICS),
                 "ignored": MQTT_IGNORE,
                 "client_id": MQTT_CLIENT_ID,
+                "db_path": DB_PATH,
                 "messages_total": _state["messages_total"],
                 "uptime_seconds": int(time.time() - _state["started_at"]),
                 "topics": sorted(_latest.keys()),
@@ -280,11 +307,56 @@ def api_messages():
         )
 
 
+def _parse_ts(value):
+    if not value:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        pass
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+@app.get("/api/history")
+def api_history():
+    topic = request.args.get("topic") or None
+    since = _parse_ts(request.args.get("since"))
+    until = _parse_ts(request.args.get("until"))
+
+    try:
+        limit = max(1, min(int(request.args.get("limit", "200")), 1000))
+    except ValueError:
+        limit = 200
+    try:
+        offset = max(0, int(request.args.get("offset", "0")))
+    except ValueError:
+        offset = 0
+
+    messages = db.query_history(
+        topic=topic, since=since, until=until, limit=limit, offset=offset
+    )
+    return jsonify(
+        {
+            "count": len(messages),
+            "limit": limit,
+            "offset": offset,
+            "messages": messages,
+        }
+    )
+
+
 @app.get("/healthz")
 def healthz():
     return jsonify({"ok": True})
 
 
+db.init_db(DB_PATH)
+if DB_RETENTION_DAYS > 0:
+    db.purge_older_than(DB_RETENTION_DAYS)
+_load_initial_state()
 _start_mqtt()
 
 

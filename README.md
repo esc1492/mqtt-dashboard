@@ -7,22 +7,28 @@ ESP32-S3 ──publish──▶ mosquitto (RPi :1883)
                           │ subscribe (paho-mqtt)
                           ▼
                    Flask 백엔드 (127.0.0.1:5000) ──SSE──▶ nginx (:8080) ──▶ 브라우저
+                          │
+                          ▼
+                     SQLite (data/mqtt.db)
 ```
 
 - 브라우저는 기본 `EventSource`(SSE)를 사용합니다. 외부 JS 라이브러리/CDN이 필요 없습니다.
 - 숫자 토픽(`esp32-s3/temperature`, `esp32-s3/humidity` 등)은 **디바이스별 카드**로 묶여 단위와 함께 표시됩니다.
 - JSON 페이로드는 **필드별 카드**로, 원본은 **메시지 기록 표**로 표시합니다.
 - 브로커 연결 상태, 수신 건수, 활성 토픽, 마지막 수신 시각을 보여줍니다.
+- 모든 메시지는 SQLite(`data/mqtt.db`)에 저장되어 재시작 후에도 최근 기록과 최신값이 유지됩니다.
 
 ## 파일 구조
 
 ```text
 ~/Projects/mqtt/
 ├── app.py                      # Flask + paho-mqtt + SSE 백엔드
+├── db.py                       # SQLite 저장/조회
 ├── simulate.py                 # ESP32-S3 없이 테스트하는 발행 스크립트
 ├── requirements.txt
 ├── .env                        # MQTT/대시보드 설정 (git 제외)
 ├── .env.example                # 설정 예시 (커밋됨)
+├── data/                       # SQLite DB (git 제외)
 ├── templates/index.html
 ├── static/style.css
 ├── static/app.js
@@ -45,11 +51,14 @@ MQTT_IGNORE=*/relay2,*/relay/2   # 수신해도 화면/기록에서 제외할 �
 MQTT_USERNAME=              # 브로커 인증 사용 시
 MQTT_PASSWORD=
 MAX_MESSAGES=300
+DB_PATH=data/mqtt.db
+DB_RETENTION_DAYS=0
 ```
 
 - 토픽 필터는 MQTT 와일드카드를 지원합니다: `esp32-s3/#`(하위 전체), `esp32-s3/+/temperature`. 쉼표로 여러 개를 지정할 수 있습니다: `esp32-s3/#,sim/#`.
 - `MQTT_IGNORE`에 fnmatch 글롭 패턴(쉼표 구분)을 넣으면 해당 토픽은 수신해도 화면/기록에 표시하지 않습니다. 기본값 `*/relay2,*/relay/2`는 릴레이 2번을 제외합니다.
 - mosquitto에 인증을 설정했다면 `MQTT_USERNAME`/`MQTT_PASSWORD`를 채워야 합니다.
+- 모든 수신 메시지는 SQLite(`DB_PATH`, 기본 `data/mqtt.db`)에 저장됩니다. `DB_RETENTION_DAYS`가 `0`이면 무제한 보관, `N`이면 백엔드 시작 시 N일 이전 데이터를 삭제합니다.
 
 ## 2. 로컬 실행 (개발/검증)
 
@@ -78,7 +87,24 @@ python3 -m venv .venv
 | `GET /events` | SSE 스트림 (브라우저용) |
 | `GET /api/status` | 브로커 연결/설정/토픽 목록 |
 | `GET /api/messages` | 최신 값과 최근 메시지 JSON |
+| `GET /api/history` | 저장된 메시지 조회 (`topic`, `since`, `until`, `limit`, `offset`) |
 | `GET /healthz` | 헬스체크 |
+
+### 저장된 데이터 조회
+
+```bash
+# 최근 50건
+curl 'http://127.0.0.1:5000/api/history?limit=50'
+
+# 특정 토픽
+curl 'http://127.0.0.1:5000/api/history?topic=esp32-s3/temperature&limit=50'
+
+# 기간 지정 (epoch 초 또는 ISO 8601)
+curl 'http://127.0.0.1:5000/api/history?since=2026-12-02T00:00:00&until=2026-12-02T23:59:59'
+
+# SQLite 직접 조회
+sqlite3 data/mqtt.db "SELECT datetime(ts,'unixepoch','localtime'), topic, payload FROM messages ORDER BY id DESC LIMIT 20;"
+```
 
 ## 3. systemd 서비스 등록
 
@@ -156,5 +182,5 @@ ESP32-S3가 **Pi의 mosquitto에 접속해 발행**하는 구조라면:
 
 ## 참고
 
-- 현재 백엔드는 최근 메시지를 메모리에만 보관합니다(재시작 시 초기화). 영구 저장이 필요하면 SQLite/InfluxDB 연동을 추가할 수 있습니다.
+- 메시지는 SQLite(`data/mqtt.db`)에 저장됩니다. 백업하려면 `sqlite3 data/mqtt.db ".backup data/backup.db"`를 실행하거나 서비스를 멈추고 DB 파일을 복사하세요(WAL 모드라 `-wal`/`-shm` 파일도 함께 복사해야 합니다).
 - `.env`는 `.gitignore`에 포함되어 있습니다. 인증 정보를 커밋하지 마세요.

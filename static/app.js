@@ -419,6 +419,50 @@ function applyRecord(rec) {
   scheduleRender();
 }
 
+/* ------------------------- 저장된 기록 불러오기 ------------------------- */
+
+async function loadHistory() {
+  try {
+    const res = await fetch(`/api/history?limit=${MAX_ROWS}`, { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    seedHistory(data.messages || []);
+  } catch {
+    // 백엔드가 잠시 응답하지 않아도 SSE가 재연결을 시도한다.
+  }
+}
+
+function seedHistory(records) {
+  if (!records.length) return;
+
+  for (const rec of records) {
+    if (!rec || rec.id === undefined || rec.id === null) continue;
+    state.seen.add(rec.id);
+    const current = state.latest.get(rec.topic);
+    if (!current || rec.ts_epoch >= current.ts_epoch) {
+      state.latest.set(rec.topic, rec);
+    }
+    if (!state.lastEpoch || rec.ts_epoch > state.lastEpoch) {
+      state.lastEpoch = rec.ts_epoch;
+    }
+  }
+
+  // 라이브/스냅샷과 DB 기록을 id 기준으로 합치고 최신순 정렬
+  const byId = new Map();
+  for (const rec of state.recent) byId.set(rec.id, rec);
+  for (const rec of records) byId.set(rec.id, rec);
+  state.recent = [...byId.values()]
+    .sort((a, b) => b.ts_epoch - a.ts_epoch || b.id - a.id)
+    .slice(0, MAX_ROWS);
+  state.seen = new Set(state.recent.map((rec) => rec.id));
+
+  if (!state.paused) {
+    rebuildTable();
+    renderCards();
+    renderKpis();
+  }
+}
+
 function connectEvents() {
   const es = new EventSource("/events");
 
@@ -515,6 +559,7 @@ els.themeBtn.addEventListener("click", () => {
 /* ---------------------------------- 시작 ---------------------------------- */
 
 connectEvents();
+loadHistory();
 pollStatus();
 setInterval(pollStatus, STATUS_POLL_MS);
 renderKpis();
