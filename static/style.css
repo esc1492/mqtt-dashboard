@@ -526,10 +526,15 @@ details[open] summary { margin-bottom: 6px; }
 }
 .chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-.chart-stack { display: grid; gap: 12px; }
+.chart-stack {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
 
 .chart-card {
   margin: 0;
+  min-width: 0;
   background: var(--surface);
   border: 1px solid var(--hair);
   border-radius: 12px;
@@ -593,6 +598,10 @@ details[open] summary { margin-bottom: 6px; }
 }
 .legend-item { display: flex; align-items: center; gap: 6px; }
 .legend-swatch { width: 14px; height: 2px; border-radius: 2px; }
+
+@media (max-width: 900px) {
+  .chart-stack { grid-template-columns: 1fr; }
+}
 
 .chart-tip {
   position: absolute;

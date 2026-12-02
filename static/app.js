@@ -472,7 +472,7 @@ function seedHistory(records) {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const CHART_W = 760;
-const CHART_H = 220;
+const CHART_H = 280;
 const CHART_M = { top: 14, right: 16, bottom: 28, left: 46 };
 const CHART_POINTS = 120;
 const CHART_REFRESH_MS = 15000;
